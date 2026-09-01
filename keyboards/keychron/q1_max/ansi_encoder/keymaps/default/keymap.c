@@ -19,7 +19,6 @@
 
 #ifdef LK_WIRELESS_ENABLE
 #    include "transport.h"
-#    include "wireless.h"
 #    include "keychron_wireless_common.h"
 #endif
 
@@ -46,26 +45,26 @@ enum custom_keycodes_user {
 #ifdef LK_WIRELESS_ENABLE
 /* KVM switch control.
  * A hybrid software/hardware KVM moves the mouse between hosts:
- *   Shift+F13 = attach mouse to this host, Shift+F14 = release it.
- * The 2.4G host is always the KVM-controlled one, so:
- *   -> switching TO   2.4G: send Shift+F13 once the 2.4G link is up
- *   -> switching FROM 2.4G: send Shift+F14 while still on 2.4G, then switch
- * Both taps must therefore be delivered over the 2.4G transport. */
+ *   Shift+F13 = attach mouse to the 2.4G host, Shift+F14 = release it back.
+ * The KVM listens on the USB host, which stays cabled and enumerated at all
+ * times (KEEP_USB_CONNECTION_IN_WIRELESS_MODE), so both taps have to be
+ * delivered over USB. Reports follow host_get_driver(), which set_transport()
+ * points at chibios_driver only while transport == TRANSPORT_USB - so each tap
+ * is sequenced to land on the USB side of the switch:
+ *   -> switching TO   2.4G: tap Shift+F13 first, still on USB, then switch
+ *   -> switching FROM 2.4G: switch to USB first, then tap Shift+F14 */
 #    define KVM_ATTACH_KC S(KC_F13)
 #    define KVM_RELEASE_KC S(KC_F14)
-/* Let the release report drain out of the wireless report buffer before
- * set_transport() tears the link down (it also calls clear_keyboard()). */
-#    define KVM_RELEASE_FLUSH_MS 150
-/* Settle time after the 2.4G link reports connected, before the attach tap. */
-#    define KVM_ATTACH_SETTLE_MS 300
-/* Give up waiting for the 2.4G link (dongle absent / out of range). */
-#    define KVM_CONNECT_TIMEOUT_MS 8000
+/* Let the attach report reach the USB host before set_transport() hands the
+ * driver over to wireless (it also sends an empty report and clear_keyboard()). */
+#    define KVM_ATTACH_FLUSH_MS 50
+/* Settle time after switching back to USB, before the release tap. */
+#    define KVM_RELEASE_SETTLE_MS 50
 
 typedef enum {
     KVM_IDLE,
-    KVM_RELEASING,   /* Shift+F14 tapped, waiting for flush, then switch to USB */
-    KVM_AWAIT_LINK,  /* switched to 2.4G, waiting for WT_CONNECTED */
-    KVM_ATTACHING,   /* 2.4G connected, waiting out settle, then tap Shift+F13 */
+    KVM_ATTACHED,    /* Shift+F13 tapped on USB, waiting for flush, then switch to 2.4G */
+    KVM_RELEASING,   /* switched back to USB, waiting out settle, then tap Shift+F14 */
 } kvm_state_t;
 
 static kvm_state_t kvm_state = KVM_IDLE;
@@ -76,27 +75,17 @@ static void kvm_task(void) {
         case KVM_IDLE:
             break;
 
+        case KVM_ATTACHED:
+            if (timer_elapsed32(kvm_timer) >= KVM_ATTACH_FLUSH_MS) {
+                set_transport_soft_override(TRANSPORT_P2P4);
+                kvm_state = KVM_IDLE;
+            }
+            break;
+
         case KVM_RELEASING:
-            if (timer_elapsed32(kvm_timer) >= KVM_RELEASE_FLUSH_MS) {
-                set_transport_soft_override(TRANSPORT_USB);
-                kvm_state = KVM_IDLE;
-            }
-            break;
-
-        case KVM_AWAIT_LINK:
-            if (wireless_get_state() == WT_CONNECTED) {
-                kvm_timer = timer_read32();
-                kvm_state = KVM_ATTACHING;
-            } else if (timer_elapsed32(kvm_timer) >= KVM_CONNECT_TIMEOUT_MS) {
-                /* Never came up - drop the attach rather than tapping into the void */
-                kvm_state = KVM_IDLE;
-            }
-            break;
-
-        case KVM_ATTACHING:
-            if (timer_elapsed32(kvm_timer) >= KVM_ATTACH_SETTLE_MS) {
-                if (wireless_get_state() == WT_CONNECTED && get_transport() == TRANSPORT_P2P4) {
-                    tap_code16(KVM_ATTACH_KC);
+            if (timer_elapsed32(kvm_timer) >= KVM_RELEASE_SETTLE_MS) {
+                if (get_transport() == TRANSPORT_USB) {
+                    tap_code16(KVM_RELEASE_KC);
                 }
                 kvm_state = KVM_IDLE;
             }
@@ -198,21 +187,17 @@ bool process_record_user(uint16_t keycode, keyrecord_t *record) {
                 if (kvm_state != KVM_IDLE) return false;
 
                 if (get_transport() == TRANSPORT_P2P4) {
-                    /* Leaving 2.4G: release the mouse first, still over 2.4G.
-                     * The switch to USB happens in kvm_task() after the flush. */
-                    if (wireless_get_state() == WT_CONNECTED) {
-                        tap_code16(KVM_RELEASE_KC);
-                        kvm_timer = timer_read32();
-                        kvm_state = KVM_RELEASING;
-                    } else {
-                        /* Link already down - nothing could receive the tap */
-                        set_transport_soft_override(TRANSPORT_USB);
-                    }
-                } else {
-                    /* Entering 2.4G: switch now, attach once the link is up */
-                    set_transport_soft_override(TRANSPORT_P2P4);
+                    /* Leaving 2.4G: switch back to USB first, then release the
+                     * mouse from there. The tap happens in kvm_task(). */
+                    set_transport_soft_override(TRANSPORT_USB);
                     kvm_timer = timer_read32();
-                    kvm_state = KVM_AWAIT_LINK;
+                    kvm_state = KVM_RELEASING;
+                } else {
+                    /* Entering 2.4G: attach the mouse while still on USB.
+                     * The switch happens in kvm_task() after the flush. */
+                    tap_code16(KVM_ATTACH_KC);
+                    kvm_timer = timer_read32();
+                    kvm_state = KVM_ATTACHED;
                 }
             }
             return false;

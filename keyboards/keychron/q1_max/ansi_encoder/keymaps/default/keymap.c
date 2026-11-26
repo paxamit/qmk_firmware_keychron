@@ -93,6 +93,28 @@ static void kvm_task(void) {
     }
 }
 
+/* Re-assert a wireless transport's colour over whatever EEPROM holds.
+ *
+ * Comparing hue and sat alone latched two ways, because the reload rewrites
+ * mode and val as well:
+ *   - a saved profile whose hue/sat already matched the target kept its EEPROM
+ *     mode, so the previous profile's animation stayed on screen and the guard
+ *     never fired again to correct it;
+ *   - a val sampled while the indicator owned the backlight wrote (hue,sat,0),
+ *     which then satisfied the guard and stuck the matrix black.
+ * So compare every field this owns, and never write back a zero val. */
+static void enforce_transport_color(uint8_t hue, uint8_t sat) {
+    uint8_t val = rgb_matrix_get_val();
+
+    /* val 0 means the indicator or a backlight timeout owns the matrix right
+     * now - writing it back would latch it off. Leave it be and re-check. */
+    if (val == 0) return;
+
+    if (rgb_matrix_get_hue() != hue || rgb_matrix_get_sat() != sat || rgb_matrix_get_mode() != RGB_MATRIX_SOLID_COLOR) {
+        rgb_matrix_sethsv_noeeprom(hue, sat, val);
+        rgb_matrix_mode_noeeprom(RGB_MATRIX_SOLID_COLOR);
+    }
+}
 void matrix_scan_user(void) {
     static transport_t last_tp = TRANSPORT_USB;
     transport_t current_tp = get_transport();
@@ -106,21 +128,16 @@ void matrix_scan_user(void) {
         }
         last_tp = current_tp;
     }
-
-    /* Enforce custom colors for wireless modes. 
-     * Keychron's indicator.c reloads EEPROM after blinking, which can wipe our custom color 
-     * and leave the backlight black. This ensures it stays the correct color. */
+    /* Enforce custom colors for wireless modes.
+     * indicator.c's indicator_eeconfig_reload() (indicator.c:213) overwrites the
+     * whole rgb_matrix_config struct - hue, sat, val, mode, enable - straight
+     * from EEPROM, and it runs on every transport change via indicator_stop().
+     * So the colour has to be re-asserted here rather than set once. */
     if (rgb_matrix_is_enabled()) {
         if (current_tp == TRANSPORT_P2P4) {
-            if (rgb_matrix_get_hue() != TP_24G_HUE || rgb_matrix_get_sat() != TP_24G_SAT) {
-                rgb_matrix_sethsv_noeeprom(TP_24G_HUE, TP_24G_SAT, rgb_matrix_get_val());
-                rgb_matrix_mode_noeeprom(RGB_MATRIX_SOLID_COLOR);
-            }
+            enforce_transport_color(TP_24G_HUE, TP_24G_SAT);
         } else if (current_tp == TRANSPORT_BLUETOOTH) {
-            if (rgb_matrix_get_hue() != TP_BT_HUE || rgb_matrix_get_sat() != TP_BT_SAT) {
-                rgb_matrix_sethsv_noeeprom(TP_BT_HUE, TP_BT_SAT, rgb_matrix_get_val());
-                rgb_matrix_mode_noeeprom(RGB_MATRIX_SOLID_COLOR);
-            }
+            enforce_transport_color(TP_BT_HUE, TP_BT_SAT);
         }
     }
 }

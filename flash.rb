@@ -5,12 +5,14 @@
 #
 #   ./flash.rb              # build, reboot into DFU over raw HID, flash, wait for it back
 #   ./flash.rb --no-build   # flash the existing .bin
-#   ./flash.rb --dfu        # board already sits in DFU (held Esc while plugging in)
+#   ./flash.rb --dfu        # skip the remote reboot, wait for the hold-Esc dance
 #   ./flash.rb --udev       # print a udev rule so the privileged steps stop needing sudo
 #
 # The remote reboot needs firmware that already carries the 0xAC bootloader
-# command (keymap.c, raw_hid_receive_keychron), so the very first flash after
-# adding it still has to be done by hand. Use --dfu for that one.
+# command (keymap.c, raw_hid_receive_keychron). Firmware without it ignores the
+# packet, so just run ./flash.rb anyway: it builds, tries the reboot, and when
+# no DFU device turns up it asks for the bootloader by hand and waits. Nothing
+# has to be unplugged before starting.
 #
 # The cable has to be in; the side slider does not have to be on Cable, since
 # raw HID arrives over USB whatever transport is active.
@@ -31,6 +33,8 @@ HID_ID_RE     = /HID_ID=[0-9a-f]+:0*#{KB_VID}:0*#{KB_PID}$/i
 BOOT_PACKET   = [0xAC, "K".ord, "B".ord].freeze
 RAW_EPSIZE    = 32
 TIMEOUT       = 20
+REBOOT_WAIT   = 8   # DFU shows up almost at once after the command lands
+MANUAL_WAIT   = 180 # waiting for a human to do the hold-Esc dance
 
 UDEV_RULE = <<~RULE
   # Keychron Q1 Max: raw HID + DFU without sudo
@@ -42,18 +46,23 @@ options = { build: true, dfu: false }
 OptionParser.new do |o|
   o.banner = "usage: ./flash.rb [--no-build] [--dfu] [--udev]"
   o.on("--no-build", "skip the build, flash the existing .bin") { options[:build] = false }
-  o.on("--dfu", "board is already in DFU, skip the remote reboot") { options[:dfu] = true }
+  o.on("--dfu", "skip the remote reboot, wait for you to enter DFU by hand") { options[:dfu] = true }
   o.on("--udev", "print a udev rule and exit") { puts UDEV_RULE; exit }
   o.on("-h", "--help") { puts o; exit }
 end.parse!
 
-def wait_for(what, timeout: TIMEOUT)
+def wait_until(timeout)
   deadline = Time.now + timeout
-  until (result = yield)
-    abort "timed out waiting for #{what}" if Time.now > deadline
+  loop do
+    return true if yield
+    return false if Time.now > deadline
+
     sleep 0.2
   end
-  result
+end
+
+def wait_for(what, timeout: TIMEOUT, &block)
+  abort "timed out waiting for #{what}" unless wait_until(timeout, &block)
 end
 
 def usb_present?(id)
@@ -103,17 +112,34 @@ if options[:build]
 end
 abort "#{BIN} missing, build first" unless File.exist?(BIN)
 
-unless options[:dfu] || dfu_present?
-  abort "keyboard not on USB (is the cable in?) - hold Esc while plugging in, then: ./flash.rb --dfu" unless keyboard_present?
-
-  path = raw_hid_path
-  abort "no raw HID interface for #{KB_VID}:#{KB_PID}; hold Esc while plugging in, then: ./flash.rb --dfu" unless path
-
-  puts "rebooting into DFU via #{path}"
-  write_raw(path, BOOT_PACKET)
+# Firmware without the 0xAC command just ignores the packet, so never give up
+# on the board - ask for the bootloader by hand and keep waiting.
+def manual_bootstrap(why)
+  puts
+  puts "#{why}. Put the board into its bootloader by hand:"
+  puts "  1. slide the side switch to Cable"
+  puts "  2. unplug the USB cable"
+  puts "  3. hold Esc, plug the cable back in, keep holding ~3s, release"
+  puts
+  puts "waiting up to #{MANUAL_WAIT}s for #{DFU_ID} (Ctrl-C to give up)"
+  wait_for("DFU device #{DFU_ID}", timeout: MANUAL_WAIT) { dfu_present? }
 end
 
-wait_for("DFU device #{DFU_ID}") { dfu_present? }
+if dfu_present?
+  puts "board is already in DFU"
+elsif options[:dfu]
+  manual_bootstrap("Asked to skip the remote reboot")
+elsif !keyboard_present?
+  manual_bootstrap("Keyboard is not on USB (is the cable in?)")
+elsif (path = raw_hid_path).nil?
+  manual_bootstrap("No raw HID interface for #{KB_VID}:#{KB_PID}")
+else
+  puts "rebooting into DFU via #{path}"
+  write_raw(path, BOOT_PACKET)
+  unless wait_until(REBOOT_WAIT) { dfu_present? }
+    manual_bootstrap("No DFU device after #{REBOOT_WAIT}s - this firmware probably predates the 0xAC command")
+  end
+end
 
 puts "flashing #{File.basename(BIN)} (#{File.size(BIN) / 1024} KiB)"
 dfu_flash

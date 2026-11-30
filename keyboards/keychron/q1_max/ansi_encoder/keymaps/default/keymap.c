@@ -188,6 +188,29 @@ const uint16_t PROGMEM encoder_map[][NUM_ENCODERS][2] = {
 };
 #endif // ENCODER_MAP_ENABLE
 
+#ifdef RAW_ENABLE
+/* Remote bootloader entry, so flash.rb can reflash without the unplug +
+ * hold-Esc dance. 0xAC is free in keychron_common.c's command space, which
+ * uses 0xA0-0xA3 for info, 0xA9 analog, 0xAA lkbt51 DFU, 0xAB factory test.
+ * The magic word keeps a stray report from rebooting the keyboard.
+ *
+ * Raw HID arrives on the USB OUT endpoint regardless of the active transport
+ * (host_set_driver() only steers outbound reports), so this works in 2.4G
+ * mode too, as long as the cable is in. */
+#    define KC_CMD_BOOTLOADER 0xAC
+#    define KC_CMD_BOOT_MAGIC_0 'K'
+#    define KC_CMD_BOOT_MAGIC_1 'B'
+
+bool raw_hid_receive_keychron(uint8_t *data, uint8_t length) {
+    if (length >= 3 && data[0] == KC_CMD_BOOTLOADER && data[1] == KC_CMD_BOOT_MAGIC_0 && data[2] == KC_CMD_BOOT_MAGIC_1) {
+        bootloader_jump(); /* does not return */
+        return false;
+    }
+
+    return true;
+}
+#endif
+
 void keyboard_post_init_user(void) {
 }
 

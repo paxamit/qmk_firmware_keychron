@@ -108,6 +108,10 @@ typedef struct PACKED {
 bool process_record_keychron_common(uint16_t keycode, keyrecord_t *record);
 void keychron_common_task(void);
 
+/* Weak hook: return false to claim a raw HID report before kc_raw_hid_rx()
+ * dispatches it. The default implementation passes everything through. */
+bool raw_hid_receive_keychron(uint8_t *data, uint8_t length);
+
 #ifdef ENCODER_ENABLE
 void encoder_cb_init(void);
 #endif

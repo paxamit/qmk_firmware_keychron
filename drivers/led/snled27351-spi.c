@@ -134,10 +134,10 @@ void snled27351_init(uint8_t index) {
     uint8_t on_off_reg[SNLED27351_LED_CONTROL_ON_OFF_LENGTH] = {0};
     snled27351_write(index, SNLED27351_COMMAND_LED_CONTROL, 0, on_off_reg, SNLED27351_LED_CONTROL_ON_OFF_LENGTH);
 
-    // Set PWM PAGE (Page 1)
-    uint8_t pwm_reg[SNLED27351_LED_PWM_LENGTH];
-    memset(pwm_reg, 0, SNLED27351_LED_PWM_LENGTH);
-    snled27351_write(index, SNLED27351_COMMAND_PWM, 0, pwm_reg, SNLED27351_LED_PWM_LENGTH);
+    // Set PWM PAGE (Page 1) and keep RAM cache in sync with the zeroed chip
+    memset(driver_buffers[index].pwm_buffer, 0, SNLED27351_PWM_REGISTER_COUNT);
+    driver_buffers[index].pwm_buffer_dirty = false;
+    snled27351_write(index, SNLED27351_COMMAND_PWM, 0, driver_buffers[index].pwm_buffer, SNLED27351_LED_PWM_LENGTH);
 
     // Set CURRENT PAGE (Page 4)
     uint8_t current_tune_reg[SNLED27351_LED_CURRENT_TUNE_LENGTH] = SNLED27351_CURRENT_TUNE;
